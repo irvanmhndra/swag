@@ -3,6 +3,7 @@ package swag
 import (
 	"fmt"
 	"go/ast"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -14,9 +15,9 @@ type structFieldV3 struct {
 	schemaType   string
 	arrayType    string
 	formatType   string
-	maximum      *int
-	minimum      *int
-	multipleOf   *int
+	maximum      interface{} // int or float64, see parseNumberV3
+	minimum      interface{}
+	multipleOf   interface{}
 	maxLength    *int
 	minLength    *int
 	maxItems     *int
@@ -50,14 +51,20 @@ func (sf *structFieldV3) setOneOf(valValue string) {
 }
 
 func (sf *structFieldV3) setMin(valValue string) {
+	if sf.schemaType == INTEGER || sf.schemaType == NUMBER {
+		if number, err := parseNumberV3(valValue); err == nil {
+			sf.minimum = number
+		}
+
+		return
+	}
+
 	value, err := strconv.Atoi(valValue)
 	if err != nil {
 		return
 	}
 
 	switch sf.schemaType {
-	case INTEGER, NUMBER:
-		sf.minimum = &value
 	case STRING:
 		sf.minLength = &value
 	case ARRAY:
@@ -66,14 +73,20 @@ func (sf *structFieldV3) setMin(valValue string) {
 }
 
 func (sf *structFieldV3) setMax(valValue string) {
+	if sf.schemaType == INTEGER || sf.schemaType == NUMBER {
+		if number, err := parseNumberV3(valValue); err == nil {
+			sf.maximum = number
+		}
+
+		return
+	}
+
 	value, err := strconv.Atoi(valValue)
 	if err != nil {
 		return
 	}
 
 	switch sf.schemaType {
-	case INTEGER, NUMBER:
-		sf.maximum = &value
 	case STRING:
 		sf.maxLength = &value
 	case ARRAY:
@@ -185,7 +198,7 @@ func (ps *tagBaseFieldParserV3) complementSchema(schema *spec.Schema, types []st
 	}
 
 	if IsNumericType(field.schemaType) || IsNumericType(field.arrayType) {
-		maximum, err := getIntTagV3(ps.tag, maximumTag)
+		maximum, err := getNumberTagV3(ps.tag, maximumTag)
 		if err != nil {
 			return err
 		}
@@ -194,7 +207,7 @@ func (ps *tagBaseFieldParserV3) complementSchema(schema *spec.Schema, types []st
 			field.maximum = maximum
 		}
 
-		minimum, err := getIntTagV3(ps.tag, minimumTag)
+		minimum, err := getNumberTagV3(ps.tag, minimumTag)
 		if err != nil {
 			return err
 		}
@@ -203,7 +216,7 @@ func (ps *tagBaseFieldParserV3) complementSchema(schema *spec.Schema, types []st
 			field.minimum = minimum
 		}
 
-		multipleOf, err := getIntTagV3(ps.tag, multipleOfTag)
+		multipleOf, err := getNumberTagV3(ps.tag, multipleOfTag)
 		if err != nil {
 			return err
 		}
@@ -382,9 +395,9 @@ func (ps *tagBaseFieldParserV3) complementSchema(schema *spec.Schema, types []st
 		elemSchema.Format = field.formatType
 	}
 
-	elemSchema.Maximum = field.maximum
-	elemSchema.Minimum = field.minimum
-	elemSchema.MultipleOf = field.multipleOf
+	setNumericKeywordV3(elemSchema, maximumTag, field.maximum)
+	setNumericKeywordV3(elemSchema, minimumTag, field.minimum)
+	setNumericKeywordV3(elemSchema, multipleOfTag, field.multipleOf)
 	elemSchema.MaxLength = field.maxLength
 	elemSchema.MinLength = field.minLength
 	if shouldApplyFieldEnumConstraint(field.enums, elemRefSchema) {
@@ -450,6 +463,68 @@ func getIntTagV3(structTag reflect.StructTag, tagName string) (*int, error) {
 	}
 
 	return &value, nil
+}
+
+// getNumberTagV3 returns the tag value as int or float64, or nil when the tag is not set.
+func getNumberTagV3(structTag reflect.StructTag, tagName string) (interface{}, error) {
+	strValue := structTag.Get(tagName)
+	if strValue == "" {
+		return nil, nil
+	}
+
+	value, err := parseNumberV3(strValue)
+	if err != nil {
+		return nil, fmt.Errorf("can't parse numeric value of %q tag: %v", tagName, err)
+	}
+
+	return value, nil
+}
+
+// parseNumberV3 returns an int when the value fits in one, which keeps large integers exact,
+// and a float64 otherwise.
+func parseNumberV3(value string) (interface{}, error) {
+	if n, err := strconv.Atoi(value); err == nil {
+		return n, nil
+	}
+
+	f, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return nil, err
+	}
+
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("%q is not a finite number", value)
+	}
+
+	return f, nil
+}
+
+// setNumericKeywordV3 sets minimum, maximum or multipleOf on the schema.
+//
+// The fields of spec.Schema are *int, so a float64 is written as an extension instead:
+// extensions are marshalled next to the regular fields, and the nil field is omitted.
+func setNumericKeywordV3(schema *spec.Schema, name string, value interface{}) {
+	var intValue *int
+
+	switch v := value.(type) {
+	case int:
+		intValue = &v
+	case float64:
+		if schema.Extensions == nil {
+			schema.Extensions = make(map[string]any)
+		}
+
+		schema.Extensions[name] = v
+	}
+
+	switch name {
+	case minimumTag:
+		schema.Minimum = intValue
+	case maximumTag:
+		schema.Maximum = intValue
+	case multipleOfTag:
+		schema.MultipleOf = intValue
+	}
 }
 
 func (sf *structFieldV3) parseValidTags(validTag string) {

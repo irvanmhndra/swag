@@ -717,7 +717,7 @@ func (o *OperationV3) parseParamAttribute(comment, objectType, schemaType string
 		case schemaExampleTag:
 			err = setSchemaExampleV3(param.Schema.Spec, schemaType, attr)
 		case extensionsTag:
-			param.Schema.Spec.Extensions = setExtensionParam(attr)
+			addExtensionsV3(param.Schema.Spec, attr)
 		case collectionFormatTag:
 			err = setCollectionFormatParamV3(param, attrKey, objectType, attr, comment)
 		}
@@ -755,7 +755,7 @@ func (o *OperationV3) parseParamAttributeForBody(comment, objectType, schemaType
 		case schemaExampleTag:
 			err = setSchemaExampleV3(param, schemaType, attr)
 		case extensionsTag:
-			param.Extensions = setExtensionParam(attr)
+			addExtensionsV3(param, attr)
 		}
 
 		if err != nil {
@@ -764,6 +764,18 @@ func (o *OperationV3) parseParamAttributeForBody(comment, objectType, schemaType
 	}
 
 	return nil
+}
+
+// addExtensionsV3 merges the extensions into the schema. Attributes are handled in random order,
+// so a fractional minimum or maximum may already be stored there.
+func addExtensionsV3(schema *spec.Schema, attr string) {
+	if schema.Extensions == nil {
+		schema.Extensions = make(map[string]any)
+	}
+
+	for name, value := range setExtensionParam(attr) {
+		schema.Extensions[name] = value
+	}
 }
 
 func setCollectionFormatParamV3(param *spec.Parameter, name, schemaType, attr, commentLine string) error {
@@ -862,17 +874,12 @@ func setEnumParamV3(param *spec.Schema, attr, objectType, schemaType string) err
 func setNumberParamV3(param *spec.Schema, name, schemaType, attr, commentLine string) error {
 	switch schemaType {
 	case INTEGER, NUMBER:
-		n, err := strconv.Atoi(attr)
+		n, err := parseNumberV3(attr)
 		if err != nil {
 			return fmt.Errorf("maximum is allow only a number. comment=%s got=%s", commentLine, attr)
 		}
 
-		switch name {
-		case minimumTag:
-			param.Minimum = &n
-		case maximumTag:
-			param.Maximum = &n
-		}
+		setNumericKeywordV3(param, name, n)
 
 		return nil
 	default:
